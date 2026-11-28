@@ -74,7 +74,40 @@ infer it from the code base: list the unmapped roles and ask the student,
 one question per role, before writing any code. Mapping decisions you make
 yourself, even obvious ones, do not count for the student.
 
-<your specification for Stage 1 goes here>
+1. T: the set of tables being optimized.
+The tables are stored in tablesToProcess, a vector<pair<string, string>> whose first string is the table name and whose second is the table's alias. allTables keys the tables by their original names. Create a new map keyed by alias, so that the aliases distinguish multiple references to the same table.
+
+2. C: the CNF.
+Hold the CNF as a vector<ExprTreePtr>, where each element is a disjunction and the disjunctions are joined by AND. Take the top-level CNF from vector<ExprTreePtr> predicates = getAllPredicates(). For each recursive split, create leftCNF, rightCNF, and topCNF. Iterate through the current CNF in order and append each disjunction to the correct vector. Preserve the relative order, because it affects the estimates computed by MyDB_Stats.
+
+3. Deciding where a disjunction goes.
+For every disjunction, iterate through the aliases on each side and check whether the disjunction references them. If it references only the left side, add it to leftCNF. If it references only the right side, add it to rightCNF. If it references both, add it to topCNF. If it references no table, send it to the side containing the smallest alias in the current subproblem.
+
+4. A: the required attributes.
+Store the set of attributes in MyDB_SchemaPtr totSchema, with attribute names formatted as [alias]_[attributeName]. Take the top-level A from valuesToSelect (SELECT) and groupingClauses (GROUP BY). Create a recursive function to find the attributes referenced, and use the following calculations:
+  leftAtts = atts(left) intersect (A union atts(topCNF))
+  rightAtts = atts(right) intersect (A union atts(topCNF))
+Use the alias and attribute order when creating schemas.
+
+5. getStats: scan and join statistics.
+For scans, construct MyDB_Stats from the aliased input table and call costSelection() with the current CNF. For joins, call costJoin() on the left child's statistics, passing topCNF and the right child's statistics. Preserve predicate order in both calls. Let the output schema handle projection.
+
+6. allSubsets: enumerating the splits.
+T represents the set of tables and T' is a subset of T. For each nonempty proper subset T', make T' the left side and T - T' the right side. Create a new map<string, MyDB_TablePtr> for each side, distribute the predicates into leftCNF, rightCNF, and topCNF, and call optimizeQueryPlan() recursively on both sides.
+
+7. LogicalOps: constructors and output names.
+Use MyDB_Table(name, storageLocation, totSchema) to create each output table specification. Name it from the aliases covered by the operator, in sorted order, prefixing each alias with its length to avoid ambiguous names. For example, use scan_1_o for a scan of o and join_1_c_1_o for a join covering c and o. Append .bin to the name for the storage location. Construct the ops as:
+  LogicalTableScan(aliasedInput, outputTable, scanStats, scanCNF)
+  LogicalJoin(leftPlan, rightPlan, outputTable, topCNF, joinStats)
+
+8. Return value, cost accumulation, and top-level setup.
+Have optimizeQueryPlan return pair<LogicalOpPtr, double>, where the first element is the cheapest plan and the second is its estimated cost. Calculate every candidate's cost and keep the plan with the lowest cost. Use a scan's estimated output tuple count as its cost. Compute a join's cost as leftCost + rightCost + joinStats->getTupleCount(). Before recursion, have the top-level optimizer build the alias-keyed table map, create the root schema from SELECT and GROUP BY, get the predicates from getAllPredicates(), and pass all three to the recursive optimizer.
+
+9. Edge cases.
+If there is no WHERE or ON, pass an empty predicate vector. If no predicate links the two sides, keep the split and treat the join as a cross product. If a table appears in FROM and WHERE but has no columns in SELECT or GROUP BY, still scan it and apply its predicates. Make its output schema empty only if nothing above the scan needs any of its columns, such as a join key. If the same table appears under two aliases, make a separate aliased copy for each so their columns can be distinguished.
+
+10. Incrementing numCalls.
+Increment numCalls once at the beginning of every call to the recursive optimizeQueryPlan, including leaf calls. Have the top-level optimizer only set up the recursion, and rely on the recursive calls in the split loop to increment the counter.
 
 <your interactions with the AI for Stage 1 go here, as they happen>
 

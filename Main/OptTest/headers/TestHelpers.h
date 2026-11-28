@@ -105,4 +105,76 @@ inline bool closeEnough (double a, double b, double rel = 1e-6) {
 	return fabs (a - b) <= rel * m;
 }
 
+// every op in the plan, in pre-order
+inline void collectOps (LogicalOpPtr op, vector <LogicalOpPtr> &ops) {
+	if (op == nullptr)
+		return;
+	ops.push_back (op);
+	if (op->isJoin ()) {
+		collectOps (op->toJoin ()->getLeftInput (), ops);
+		collectOps (op->toJoin ()->getRightInput (), ops);
+	}
+}
+
+// the sum of the tuple counts of every op in the plan
+inline double sumTupleCounts (LogicalOpPtr plan) {
+	vector <LogicalOpPtr> ops;
+	collectOps (plan, ops);
+	double total = 0;
+	for (auto &op : ops)
+		total += op->getStats ()->getTupleCount ();
+	return total;
+}
+
+// the alias a scan reads its table under, worked out from its (aliased) input schema and the
+// base table's schema: the first input attribute is alias + "_" + the first base attribute
+inline string scanAlias (LogicalTableScan *scan, map <string, MyDB_TablePtr> &allTables) {
+	MyDB_TablePtr input = scan->getInputTable ();
+	if (allTables.count (input->getName ()) == 0)
+		return "";
+	auto &inAtts = input->getSchema ()->getAtts ();
+	auto &baseAtts = allTables[input->getName ()]->getSchema ()->getAtts ();
+	if (inAtts.empty () || baseAtts.empty ())
+		return "";
+	string aliased = inAtts[0].first, base = baseAtts[0].first;
+	if (aliased.size () <= base.size () + 1)
+		return "";
+	return aliased.substr (0, aliased.size () - base.size () - 1);
+}
+
+// every scan in the plan
+inline vector <LogicalTableScan *> allScans (LogicalOpPtr plan) {
+	vector <LogicalOpPtr> ops;
+	collectOps (plan, ops);
+	vector <LogicalTableScan *> res;
+	for (auto &op : ops)
+		if (op->isTableScan ())
+			res.push_back (op->toTableScan ());
+	return res;
+}
+
+// the scan of the given alias (nullptr if there is none)
+inline LogicalTableScan *findScan (LogicalOpPtr plan, string alias, map <string, MyDB_TablePtr> &allTables) {
+	for (auto s : allScans (plan))
+		if (scanAlias (s, allTables) == alias)
+			return s;
+	return nullptr;
+}
+
+// the attribute names of a table's schema, in order
+inline vector <string> attNames (MyDB_TablePtr table) {
+	vector <string> res;
+	for (auto &a : table->getSchema ()->getAtts ())
+		res.push_back (a.first);
+	return res;
+}
+
+// the predicates, as strings, in order
+inline vector <string> predStrings (vector <ExprTreePtr> &preds) {
+	vector <string> res;
+	for (auto &p : preds)
+		res.push_back (p->toString ());
+	return res;
+}
+
 #endif
