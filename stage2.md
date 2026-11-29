@@ -8,8 +8,9 @@ Review the changes made in stage 1 and the Excecution, OptTest, Catalog folders.
 alias, detected?
 
 Compare a map of tables keyed by their alias with the original input table. Use the get functions in MyDB_LogicalOps and MyDB_Table. Review alias naming conventions to prepare for any expacted failure. 
+For each (tableName, alias) in FROM, use allTables.at(tableName)->alias(alias) to build the expected table. Match the scan’s input against both the base table name and the aliased schema. The schema check catches unaliased scans and distinguishes two aliases of the same table. Reject a scan if it matches no expected entry.
 
-Have a counter for each expected alias. If the counter is anything under than one, then something unexpected happend. 
+Have a counter for each expected alias. Increment it whenever a scan matches that alias. Require every counter to equal one. A count of zero means the scan is missing, and a count greater than one means the alias was scanned more than once.
 
 12. How are two predicates compared? Are they compared using their pointers, or by their string
 form (toString ())? Why does the choice matter for a plan built by someone else’s code?
