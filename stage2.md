@@ -23,7 +23,8 @@ Compute the root's attributes from SELECT and GROUP BY. Find the rest of the att
 
 14. How are the statistics recomputed and compared, and with what tolerance for doubles?
 
-Statistics are recomputed starting at the bottom. Use the costSelection() and costJoin() functions and the catalog to find the statistics while keeping the original order. For the doubles tolorance, keep values that are in 4 decimal places of the original value. 
+Statistics are recomputed starting at the bottom. For scans, call costSelection() using statistics from the aliased catalog table. For joins, call costJoin() using the recomputed child statistics. Preserve the relative order of the predicates. Compare the estimated tuple count and the distinct-value count of each output column. Sum the recomputed tuple counts of all operators and compare the result with claimedCost. Use an absolute tolerance of 0.0001 for these comparisons.
+
 
 15. What does the checker say about a plan that is correct but not optimal? For example, one that
 applies a selection at a join instead of at the scan below it?
