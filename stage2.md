@@ -14,12 +14,12 @@ Have a counter for each expected alias. If the counter is anything under than on
 12. How are two predicates compared? Are they compared using their pointers, or by their string
 form (toString ())? Why does the choice matter for a plan built by someone else’s code?
 
-Compare predicates with predicate->toString(). 
+Compare predicates with predicate->toString(). Two separately built plans can use different pointers for the same predicate. Compare how many times each predicate string appears in the query and in the plan. Also check that every alias a predicate references is available at the operator that applies it.
 
 13. How is “exactly the attributes needed above it” computed for every op, top down, and what
 does the root need?
 
-Compute the root's attributes from SELECT and GROUP BY. Find the rest of the attributes by recursing through the map. See if the output aligns with what is expected. 
+Compute the root's attributes from SELECT and GROUP BY. Find the rest of the attributes by recursing through the map. Walk the plan tree from the root down. At each join, combine the columns required in its output with the columns referenced by its own predicates. Pass each child only the columns that belong to its side. Check that each operator’s output schema contains exactly the required columns.
 
 14. How are the statistics recomputed and compared, and with what tolerance for doubles?
 
