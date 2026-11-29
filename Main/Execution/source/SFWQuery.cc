@@ -16,6 +16,28 @@ static long numCalls = 0;
 long SFWQuery :: getNumCalls () {return numCalls;}
 void SFWQuery :: resetNumCalls () {numCalls = 0;}
 
+// Stage 3: the memo table.  Key: the subset's aliases, in sorted order.  Within one query the
+// predicates pushed into a subset and the attributes it must output depend only on which aliases
+// are in it, so the aliases alone identify the subproblem.  Value: exactly what the recursive step
+// returns for that subset, the cheapest plan (with its output schema and statistics) and its
+// total cost
+typedef map <vector <string>, pair <LogicalOpPtr, double>> MemoTable;
+
+// the memo table of the top-level optimizeQueryPlan () call in progress (nullptr if there is
+// none).  Each top-level call creates an empty table, points this at it for the duration of its
+// recursion, and discards it on return, so no entry ever outlives the query it was computed for:
+// two queries can use the same aliases for different tables, predicates or output columns
+static MemoTable *currentMemo = nullptr;
+
+// installs a fresh, empty memo table for one top-level call and restores the previous pointer
+// when the call returns (normally or by an exception)
+struct MemoScope {
+	MemoTable table;
+	MemoTable *saved;
+	MemoScope () : saved (currentMemo) {currentMemo = &table;}
+	~MemoScope () {currentMemo = saved;}
+};
+
 // collects, recursively, the plan name ([alias]_[attributeName], see ExprTree :: getId ()) of
 // every attribute referenced anywhere in the expression
 static void collectAtts (ExprTreePtr expr, set <string> &atts) {
@@ -74,6 +96,9 @@ pair <LogicalOpPtr, double> SFWQuery :: optimizeQueryPlan (map <string, MyDB_Tab
 	// C: every predicate, ON conditions first, then WHERE, in order (empty if there are none)
 	vector <ExprTreePtr> predicates = getAllPredicates ();
 
+	// a new, empty memo table for this query only, shared by its whole recursion and discarded
+	// when this call returns
+	MemoScope memo;
 	return optimizeQueryPlan (aliasedTables, totSchema, predicates);
 }
 
@@ -81,7 +106,27 @@ pair <LogicalOpPtr, double> SFWQuery :: optimizeQueryPlan (map <string, MyDB_Tab
 pair <LogicalOpPtr, double> SFWQuery :: optimizeQueryPlan (map <string, MyDB_TablePtr> &allTables,
 	MyDB_SchemaPtr totSchema, vector <ExprTreePtr> &allDisjunctions) {
 
+	// Stage 3: with memoization on (and a top-level call in progress), look the subset up before
+	// counting the call: a hit returns the stored pair and is not work.  With it off, the memo
+	// table is neither read nor written, and every call counts
+	bool useMemo = memoize && currentMemo != nullptr;
+	vector <string> memoKey;
+	if (useMemo) {
+		for (auto &t : allTables)
+			memoKey.push_back (t.first);	// the map's order: sorted
+		auto hit = currentMemo->find (memoKey);
+		if (hit != currentMemo->end ())
+			return hit->second;
+	}
+
 	numCalls++;
+
+	// a miss: whatever this call computes is cached under its subset before it is returned
+	auto remember = [&] (pair <LogicalOpPtr, double> result) {
+		if (useMemo)
+			(*currentMemo)[memoKey] = result;
+		return result;
+	};
 
 	// one table: scan it, applying every predicate in the current CNF.  Its cost is its
 	// estimated output tuple count
@@ -91,7 +136,7 @@ pair <LogicalOpPtr, double> SFWQuery :: optimizeQueryPlan (map <string, MyDB_Tab
 		string name = opName ("scan", allTables);
 		MyDB_TablePtr outputTable = make_shared <MyDB_Table> (name, name + ".bin", totSchema);
 		LogicalOpPtr scan = make_shared <LogicalTableScan> (input, outputTable, scanStats, allDisjunctions);
-		return make_pair (scan, scanStats->getTupleCount ());
+		return remember (make_pair (scan, scanStats->getTupleCount ()));
 	}
 
 	// the aliases, sorted lexicographically (the map's order); bit i of a mask is aliases[i]
@@ -167,7 +212,7 @@ pair <LogicalOpPtr, double> SFWQuery :: optimizeQueryPlan (map <string, MyDB_Tab
 		}
 	}
 
-	return make_pair (bestPlan, bestCost);
+	return remember (make_pair (bestPlan, bestCost));
 }
 
 #endif

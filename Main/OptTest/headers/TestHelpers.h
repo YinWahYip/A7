@@ -178,6 +178,53 @@ inline vector <string> predStrings (vector <ExprTreePtr> &preds) {
 	return res;
 }
 
+// whether two plans are the same op for op: the same kind of op at every position, with the same
+// output table name, output schema (attribute names, in order), tuple count, and predicates (as
+// strings, in order); a scan also reads the same input table.  On a mismatch, why says where
+inline bool samePlan (LogicalOpPtr a, LogicalOpPtr b, string &why) {
+	if (a == nullptr || b == nullptr) {
+		if (a != b)
+			why = "one plan is missing an op";
+		return a == b;
+	}
+	string where = a->getOutputTable ()->getName ();
+	if (where != b->getOutputTable ()->getName ()) {
+		why = "op " + where + " vs op " + b->getOutputTable ()->getName ();
+		return false;
+	}
+	if (a->isJoin () != b->isJoin () || a->isTableScan () != b->isTableScan ()) {
+		why = where + ": different kinds of op";
+		return false;
+	}
+	if (attNames (a->getOutputTable ()) != attNames (b->getOutputTable ())) {
+		why = where + ": different output schemas";
+		return false;
+	}
+	if (!closeEnough (a->getStats ()->getTupleCount (), b->getStats ()->getTupleCount (), 1e-6)) {
+		why = where + ": different tuple counts";
+		return false;
+	}
+	if (a->isTableScan ()) {
+		LogicalTableScan *sa = a->toTableScan (), *sb = b->toTableScan ();
+		if (sa->getInputTableName () != sb->getInputTableName ()) {
+			why = where + ": different input tables";
+			return false;
+		}
+		if (predStrings (sa->getPredicates ()) != predStrings (sb->getPredicates ())) {
+			why = where + ": different predicates";
+			return false;
+		}
+		return true;
+	}
+	LogicalJoin *ja = a->toJoin (), *jb = b->toJoin ();
+	if (predStrings (ja->getPredicates ()) != predStrings (jb->getPredicates ())) {
+		why = where + ": different predicates";
+		return false;
+	}
+	return samePlan (ja->getLeftInput (), jb->getLeftInput (), why) &&
+		samePlan (ja->getRightInput (), jb->getRightInput (), why);
+}
+
 // builds plans by hand, for testing checkPlan.  Constructed from a query's (table, alias) pairs;
 // every op's statistics are computed with MyDB_Stats from the op's (stored) inputs and its
 // predicates in the order given, so a plan built here is consistent with itself, and only the

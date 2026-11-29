@@ -109,6 +109,8 @@ If there is no WHERE or ON, pass an empty predicate vector. If no predicate link
 10. Incrementing numCalls.
 Increment numCalls once at the beginning of every call to the recursive optimizeQueryPlan, including leaf calls. Have the top-level optimizer only set up the recursion, and rely on the recursive calls in the split loop to increment the counter.
 
+
+AI Logs:
 do stage 1 in prompts.md
 
 Reading the code base (ExprTree, Table/Schema APIs) to check the Stage 1 mapping for gaps before proposing tests.
@@ -281,6 +283,8 @@ After the approved tests pass, apply each breaking change below one at a time: m
 
 Ask clarifying questions when needed.
 
+AI Log:
+
 look at stage 2 in prompts.md. build it out
 
 Ran 5 commands
@@ -418,8 +422,86 @@ As in Stage 1, the handout gives the what; the design (what checkPlan
 verifies and how, or what the memo table's key is and why) must come from
 the student. Where this prompt does not say, ask; do not guess.
 
-<your specification for Stage 3 goes here>
+Stage 3: memoization.
 
+Add memoization to the recursive optimizeQueryPlan() in SFWQuery.cc, building on the Stage 1 implementation. The starter Stage 3 test expects E4 to take exactly seven recursive calls that compute a result with memoization on, one for each nonempty subset of its three aliases.
+
+16. The key of the memo table.
+Key the memo table by a vector<string> holding the subset's table aliases in sorted order. A set of aliases is enough within one query because, under the Stage 1 rules, the predicates and required attributes depend only on which aliases are in the subset:
+Every predicate whose referenced aliases are all inside the subset is pushed into it, in the original relative order. A constant-only predicate follows the query's smallest alias, so it reaches a subset exactly when that subset contains that alias. The subset must output the columns from SELECT and GROUP BY that belong to it, plus its columns used by predicates that also reference aliases outside it. These requirements are the same regardless of how the recursion reached the subset.
+
+17. The value in the memo table.
+Store the same pair<LogicalOpPtr, double> that the recursive optimizer returns: the first element is the cheapest plan for the subset, including its output schema and statistics, and the second is the total estimated cost of that plan. When memoization is on, check the cache before incrementing numCalls. On a hit, return the stored pair. On a miss, increment numCalls, compute the result, and cache it. When memoization is off, skip cache reads and writes and count every recursive call.
+
+18. Creating and emptying the memo table.
+Create an empty memo table for each top-level optimizeQueryPlan() call, share it across that call's recursion, and discard it when the top-level call returns. Do not reuse the cache across queries: two queries can use the same aliases while referring to different base tables, predicates or output columns, so a reused cache could return a plan and cost computed for the previous query.
+
+Design 8 tests for Stage 3. Verify that memoization preserves Stage 1's plan and cost, including its tie-breaking. Check that E4 takes exactly 7 calls with memoization and 37 without, that queries using the same aliases get separate caches, and that a memoized plan passes the Stage 2 checker. Present the proposed tests and wait for my approval before implementing any of them. Report all results, especially failures.
+
+Stage 3 breaking changes:
+After the approved tests pass, apply each breaking change below one at a time: make the change, run all test suites, report which tests passed and which failed, then undo the change and confirm the tests pass again before applying the next one.
+1. Move the numCalls increment before the cache lookup, so that cache hits are counted as work. The E4 test should catch this, because it expects exactly 7 calls with memoization on.
+2. Keep the memo table across top-level optimizer calls. A test should run two queries with the same aliases but different required output columns and check that the second query gets its own plan, since a stale cache entry would return the first query's output schema.
+
+Ask clarifying questions when needed.
+
+
+
+go for stage 3 in prompts.md. do not compile or run everything, just follow the instructions and write the code.
+
+Ran 5 commands
+Reading the existing optimizer and test helpers; next I’ll add memoization to SFWQuery.cc and then propose the 8 tests for your approval.
+
+Ran a command, edited SFWQuery.cc
+Memoization is in. Now looking at the example queries to design the 8 tests.
+
+Showed example queries and existing test titles
+I’ve added memoization to the optimizer, but I haven’t written any tests yet. Your Stage 3 spec says to propose the 8 tests and wait for your approval first. As you asked, nothing has been compiled or run.
+
+What changed in SFWQuery.cc
+The only file I edited is SFWQuery.cc. It follows your answers to questions 16–18:
+
+Key and value: the memo table maps the subset’s aliases, in sorted order, to the same pair<LogicalOpPtr, double> the recursive step returns.
+Where the table lives: I couldn’t add a member, because SFWQuery.h is off-limits. Instead there’s a pointer at file level, currentMemo, next to numCalls.
+Creating and emptying it (Q18): the top-level optimizeQueryPlan creates a fresh empty table and points currentMemo at it. When that call returns, the table is thrown away and the pointer is put back, even if the call ends with an error.
+Recursive step (Q17): when memoize is on and a top-level call is running, the step looks up the subset first. On a hit it returns the stored pair without incrementing numCalls. On a miss it increments numCalls, computes the plan and stores it.
+Memoization off: with memoize off, the cache is never read or written. The same holds if a test calls the recursive step directly without the top-level call.
+The join search, the predicate split and the tie-breaking are the same as in Stage 1.
+
+Proposed Stage 3 tests (in StudentQUnitStage3.cc)
+#	Test	What it checks
+1	E4 with and without memoization (the starter test, kept as is)	Same cost, exactly 7 calls with memoization, more calls without it
+2	Exact call counts	With memoization: M6 = 1, M1 = 3, E4 = 7 (2ⁿ−1 subsets). Without it: M6 = 1, M1 = 5, E4 = 37, worked out by hand from T(n) = 1 + 2·Σₖ C(n,k)·T(k). This test catches breaking change 1.
+3	Cost against Examples.sql	For every query in allQueries(), the memoized cost matches q.cost and the non-memoized cost
+4	Same plan, including tie-breaking	For every example, the memoized and non-memoized plans match op by op: same op names, output schemas, predicate strings and tuple counts. For M1, where both join orders cost 155, the first candidate is kept, so scan_1_n is the left input.
+5	Memoized plan passes the Stage 2 checker	For every example, checkPlan accepts the memoized plan and its cost, and the cost equals sumTupleCounts(plan)
+6	Same aliases, different output columns	Run select n.n_name, r.r_name from nation as n, region as r, then select n.n_regionkey from nation as n, region as r, both memoized. The second root’s schema must be exactly [n_n_regionkey], its calls must be 3 (a stale cache would give 0), and checkPlan must accept it. This test catches breaking change 2.
+7	Same alias, different base table and predicate	Run select a.r_name from region as a, then select a.n_name from nation as a where a.n_name = "FRANCE". The second plan must scan nation and apply the predicate. Its cost must match a non-memoized run of the same query, and checkPlan must accept it.
+8	The same query twice gets no carry-over	Run M8 (four aliases) twice with memoization. Both runs must take exactly 15 calls (no carry-over between runs) and return the same cost. A non-memoized run must take 365 calls and give the same cost.
+All expected numbers come from Examples.sql, from the counting formula worked out by hand, or from comparing memoized and non-memoized runs. None are pasted from program output.
+
+After you approve, I’ll write the tests. If you want me to run them, I can then run the test suites and do the two breaking-change rounds in your spec.
+
+approved, write the tests
+
+Ran 2 commands, edited 2 files, 1 failed
+I’ve written the 8 approved tests. As you asked, nothing has been compiled or run, so I don’t know yet whether they pass.
+
+Test file: StudentQUnitStage3.cc
+
+E4 starter test: kept as it was.
+Exact call counts: with memoization M6 = 1, M1 = 3, E4 = 7. Without it M6 = 1, M1 = 5, E4 = 37. The comment shows the hand arithmetic. This test should catch breaking change 1.
+Costs: for every example query, the memoized cost matches Examples.sql and matches the cost without memoization.
+Same plan: for every example, the plans with and without memoization match op by op. For M1, where both join orders cost 155, both versions must keep scan_1_n as the left input.
+Stage 2 checker: for every example, the memoized plan’s cost equals the sum of its ops’ tuple counts, and checkPlan accepts the plan.
+Same aliases, different output columns: the two nation/region queries run one after the other. The second query’s top operator must output exactly n_n_regionkey, it must take 3 calls, and checkPlan must accept it. This test should catch breaking change 2.
+Same alias, different table and predicate: alias a is region in the first query and nation with an n_name = "FRANCE" filter in the second. The second plan must read nation, apply the one predicate and output only a_n_name. It must also take 1 call, cost the same as without memoization, and pass checkPlan.
+M8 twice: two memoized runs take 15 calls each, and an unmemoized run takes 365. All three costs must match M8’s cost in Examples.sql.
+Helper: I added samePlan(a, b, why) to TestHelpers.h. It compares two plans recursively: kind of operation, output table name, output columns, tuple count, predicates, and the input table for scans. Test 4 uses it.
+
+Tests 3 and 4 run every example without memoization, including E7 and J7 with seven tables each. That takes about 1.15 million recursive calls per query, so those two tests may be slow. Stage 1 test 10 already ran E7 and J7 the same way.
+
+The next steps from your spec are to build, run all the test suites, and do the two breaking-change rounds.
 <your interactions with the AI for Stage 3 go here, as they happen>
 
 ----------------------------------------------------------------------

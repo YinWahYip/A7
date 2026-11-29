@@ -12,4 +12,15 @@ Store the same pair<LogicalOpPtr, double> that the recursive optimizer returns. 
 
 Create an empty memo table for each top-level optimizeQueryPlan call, share it across that call’s recursion, and discard it when the top-level call returns. Two queries can use the same aliases while referring to different base tables, predicates, or output columns. Reusing the cache across queries could return a plan and cost computed for the previous query.
 
-The local optimizer is still a Stage 1 stub, so Stage 3 can be specified from this checkout, but it needs the working Stage 1 implementation before memoization can be added and tested. The starter Stage 3 test expects E4 to take exactly seven recursive calls that compute a result with memoization enabled, one for each nonempty subset of its three aliases.
+Design 8 tests for Stage 3. Verify that memoization preserves Stage 1’s plan and cost, including its tie-breaking. Check that E4 takes exactly 7 calls with memoization and 37 without, that queries using the same aliases get separate caches, and that a memoized plan passes the Stage 2 checker. Present the proposed tests and wait for my approval before implementing any of them. Report all results, especially failures.
+
+Stage 3 breaking changes
+
+After the approved tests pass, apply each breaking change one at a time. Make the change, run all test suites, and report which tests passed and which failed. Undo the change and confirm that the tests pass again before applying the next one.
+1. Move the numCalls increment before the cache lookup so cache hits are counted as work. The E4 test should catch this because it expects exactly 7 calls with memoization enabled.
+2. Keep the memo table across top-level optimizer calls. Run two queries with the same aliases but different required output columns. The second query should get its own plan. A stale cache entry would return the first query’s output schema.
+
+
+
+
+
