@@ -247,9 +247,140 @@ As in Stage 1, the handout gives the what; the design (what checkPlan
 verifies and how, or what the memo table's key is and why) must come from
 the student. Where this prompt does not say, ask; do not guess.
 
-<your specification for Stage 2 goes here>
+Stage 2: the checker.
 
-<your interactions with the AI for Stage 2 go here, as they happen>
+Implement checkPlan() in PlanChecker.cc. It determines whether a query plan, its statistics and its cost are correct.
+
+Before starting, review the changes made in Stage 1 and the Execution, OptTest and Catalog folders.
+
+11. Matching scans to the FROM clause, and detecting un-aliased or repeated scans.
+Build a map of tables keyed by alias and compare each scan's input table with it. Use the get functions in MyDB_LogicalOps and MyDB_Table. Review the alias naming conventions so that every expected failure is anticipated.
+For each (tableName, alias) in FROM, use allTables.at(tableName)->alias(alias) to build the expected table. Match the scan's input against both the base table name and the aliased schema. The schema check catches un-aliased scans and distinguishes two aliases of the same table. Reject a scan if it matches no expected entry.
+Keep a counter for each expected alias, and increment it whenever a scan matches that alias. Require every counter to equal one: a count of zero means the scan is missing, and a count greater than one means the alias was scanned more than once.
+
+12. Comparing predicates.
+Compare predicates by predicate->toString(), not by pointer, because two separately built plans can use different pointers for the same predicate. Compare how many times each predicate string appears in the query with how many times it appears in the plan. Also check that every alias a predicate references is available at the operator that applies it.
+
+13. Computing "exactly the attributes needed above it" for every op.
+Compute the root's attributes from SELECT and GROUP BY. Find the remaining attributes by recursing through the map. Walk the plan tree from the root down. At each join, combine the columns required in its output with the columns referenced by its own predicates, and pass each child only the columns that belong to its side. Check that each operator's output schema contains exactly the required columns.
+
+14. Recomputing and comparing statistics.
+Recompute the statistics from the bottom up. For scans, call costSelection() using statistics from the aliased catalog table. For joins, call costJoin() using the recomputed child statistics. Preserve the relative order of the predicates. Compare the estimated tuple count and the distinct-value count of each output column. Sum the recomputed tuple counts of all operators and compare the result with claimedCost. Use an absolute tolerance of 0.0001 for these comparisons.
+
+15. Plans that are correct but not optimal.
+Accept correct plans even if they are not optimal.
+
+If a plan is incorrect, report a message for every failure the plan contains, and make sure the function does not crash while doing so. Return true only if the plan passes every check.
+
+Design 15 tests for Stage 2 that together cover every aspect of the correctness check. Wait for my approval before implementing any tests. Report all results, especially failures.
+
+Stage 2 breaking changes:
+After the approved tests pass, apply each breaking change below one at a time: make the change, run all Stage 2 tests, report which tests failed and which passed, then undo the change and confirm the code is restored and the tests pass again before applying the next one.
+1. Skip the comparison with claimedCost. A test should pass a valid plan with an incorrect claimed cost and verify that checkPlan() rejects it.
+2. Compare predicate strings as sets, ignoring how many times each predicate appears. A test should apply one query predicate twice and use statistics and a cost consistent with that plan. checkPlan() should reject it because the predicate was applied twice.
+
+Ask clarifying questions when needed.
+
+look at stage 2 in prompts.md. build it out
+
+Ran 5 commands
+Reading the Stage 1 code and the test harness before I write up questions and the test list.
+
+Ran 6 commands
+I’ve reviewed the Stage 2 spec, optimizer, stats, APIs and test helpers, and I’m holding off on code until you approve each test, as your prompt asks.
+
+Saved a memory, ran a command
+I haven’t written any code yet. Your Stage 2 prompt says to stop on open decisions and get the tests approved first, so here are the decisions and the proposed tests.
+
+Open decisions (your answers needed)
+Scan schema match (point 11): which parts of a scan input’s schema are compared to the expected aliased table when deciding it “matches the aliased schema”.
+Output schema order (point 13): whether “exactly the required columns” also covers the order of the columns in an op’s output schema.
+Predicate order (point 14): what order an op’s predicates are passed to MyDB_Stats in when its statistics are recomputed. Also, whether an op that lists its predicates in a different relative order than getAllPredicates() counts as a violation by itself.
+Unmatched scans: some checks need a scan’s alias: predicate availability, required attributes and statistics. How should those checks treat a scan that matches no FROM entry?
+Messages: where checkPlan prints its violation messages, and in what format.
+Proposed tests (approve or reject each)
+All damaged plans are built by hand with new helpers in TestHelpers.h (makeScan, makeJoin). Unless a test says otherwise, their statistics come from MyDB_Stats and their claimed cost is the matching sum, so only the intended defect is wrong.
+
+#	Test	What it checks
+1	E3 (already in the file)	the optimizer’s plan is accepted; the same plan with cost + 1 is rejected
+2	All 21 examples	every optimizer plan is accepted, including the JOIN … ON forms J3–J7 and M9
+3	Strings, not pointers	an E3 plan from one parse is accepted by a second, separate parse of E3; the E3 plan is also accepted by J3’s query
+4	Not optimal: selection at a join	E3 with (l.l_commitdate < l.l_receiptdate) moved from l’s scan to the join is accepted, and its cost is above 500073.05. I use a < predicate because MyDB_Stats’s costJoin gives 0 tuples for a single-table = placed at a join.
+5	Not optimal: join order	E4 built as (p × s) ⋈ ps, with both equijoins at the top, is accepted; M1 with its children swapped (r left, n right) is accepted at cost 155
+6	Cost tolerance	M1, cost 155 worked out by hand: 155 and 155.00005 are accepted; 155.001 and 154.999 are rejected
+7	Missing scan	M1 as only n’s scan is rejected; E4 as only p ⋈ ps is rejected
+8	Un-aliased scan	M6 scanning allTables["region"] directly, not ->alias("r"), is rejected
+9	Repeated or swapped alias	M5 with both scans reading the c2 copy (c1 zero times, c2 twice) is rejected; M1 with n scanned twice and r never is rejected
+10	Predicate applied twice (breaking change 2)	M2 with r_name = "AMERICA" at r’s scan and again at the join is rejected; M4 with its equijoin listed twice at the join is rejected
+11	Predicate missing or not in the query	M4 without n_name = "FRANCE" is rejected; M6 with M2’s r_name predicate added at the scan is rejected
+12	Referenced alias not available	E3 with (l.l_commitdate < l.l_receiptdate) moved to o’s scan is rejected. The statistics stay finite, so only the availability check can catch it.
+13	Output schema not exact	M4’s n scan also outputs n_n_name (extra column), rejected; E3’s o scan drops o_o_orderkey (missing column), rejected; E3’s root also outputs l_l_orderkey, rejected. If you answer yes to decision 2, I’ll add a case with the right columns in the wrong order.
+14	Wrong statistics	E3 with o’s scan stats computed without its predicate, and the claimed cost equal to the sum of the stored counts, is rejected (wrong tuple count). M1 with n’s stats built from the un-aliased nation table is rejected (tuple count right, distinct values wrong). There will also be an out-of-order predicate case, expected to pass or fail according to your answer to decision 3.
+15	No crash, and every failure reported	a null plan, a join with a null child, and scans with null stats, null input or null output table all return false without crashing; a plan with three separate defects prints at least three messages (I capture the output; this depends on your answer to decision 5)
+Breaking change 1 should be caught by tests 1 and 6. Breaking change 2 should be caught by test 10.
+
+Once you’ve answered decisions 1–5 and approved the tests, I’ll write checkPlan in PlanChecker.cc, the helpers and the approved tests. Then I’ll do the breaking-change round. As in Stage 1, I haven’t changed PROMPTS.md, so paste this round under the Stage 2 section yourself.
+
+Scan schema match. Compare the base table name and the complete input schema against the expected aliased catalog table. Compare column names and types in order. Compare types by their toString() values so independently constructed type objects can match.
+Output schema order. Column order does not matter for operator outputs. Require exactly the expected column names and types, with each column appearing once. A plan with the right columns in a different order should pass.
+Predicate order. Each operator’s predicate list must preserve the relative order from getAllPredicates(). Report a violation if the order differs. Pass a copy of the operator’s predicate list to MyDB_Stats in its stored order so the checker verifies the statistics for the plan as submitted.
+Unmatched scans. Report the unmatched scan, mark the plan invalid, and leave its alias unidentified. Skip checks that depend on identifying its catalog table, including recomputing its stats and any ancestor stats or total cost that depend on them. Continue checking the other branches and report any missing expected aliases.
+Messages. Print diagnostics to std::cerr, one per line. Identify the operator and the problem, and include expected and actual values where useful. Tests can capture std::cerr and check that each violation was reported without requiring exact wording.
+Your answers settle decisions 1–5. You haven’t approved the tests yet, so I’ll write checkPlan now, run the instructor tests and the existing test 1, and send back a revised test list for approval.
+
+Ran 4 commands, edited PlanChecker.cc
+checkPlan is written in PlanChecker.cc and follows your five decisions. I haven’t written any Stage 2 tests, because you’ve answered the decisions but haven’t approved the test list yet.
+
+How each decision is applied:
+
+Scan matching: a scan’s input matches a FROM entry only if its base table name matches and its whole schema matches the expected aliased table. Column names and types (compared by toString()) must match in order.
+Output schemas: an op must output exactly the columns it needs, each once, with the catalog’s type. Order doesn’t matter.
+Predicate order: each op’s predicates must keep the relative order of getAllPredicates(), or a violation is reported. Statistics are recomputed from a copy of the op’s predicates in the order the op stores them.
+Unmatched scans: the scan is reported and left unidentified. Its statistics, the statistics of every op above it and the total cost are not recomputed. Checks on the other branches still run, and FROM aliases that are never scanned are still reported.
+Messages: one line per violation on std::cerr, starting with checkPlan: and naming the op, with expected and actual values where useful.
+Results:
+
+Instructor tests (optUnitTest): tests 1–5 pass, including 21 of 21 example plans accepted and the cost that is off by one rejected.
+Test 6 fails as expected: it is the Stage 3 memoization test (4501 calls with memoization and 4501 without).
+StudentQUnitStage2: the existing test 1 passes.
+Stage 1 tests: still 99 of 99.
+Changes to the proposed tests after your answers:
+
+Test 13 gains a case where the right columns come in a different order. It should be accepted, per decision 2.
+Test 14 gains a case where E1’s scan lists its three predicates out of query order. It should be rejected, with its statistics recomputed in the stored order, per decision 3.
+Test 15 captures std::cerr while checkPlan runs on a plan with three separate defects. It checks for at least three checkPlan: lines, without fixed wording, per decision 5.
+Test 8 also checks, per decision 4, that the scan without an alias is reported and so is the missing alias r.
+Tests 1–7 and 9–12 are unchanged.
+Once you approve, I’ll add the plan-building helpers to TestHelpers.h, write the 15 tests and run them. Then I’ll do the breaking-change round: skipping the claimed-cost comparison, then comparing predicates as a set.
+
+PROMPTS.md is still unchanged, so paste this round in yourself.
+
+
+Approve all 15
+
+wait sorry, dont run the code - just need stuff built but not compiled. Approve all 15 tests, code it out.
+
+Approved. Per your instruction, I’ll write the helpers and tests without compiling or running anything.
+
+Edited TestHelpers.h
+Now the 15 tests:
+
+Ran a command, edited StudentQUnitStage2.cc
+All 15 approved tests are written, along with the helpers they use. Per your instruction, none of the new test code has been compiled or run, so I don’t yet know if it builds or passes.
+
+TestHelpers.h gets two new helpers:
+
+PlanBuilder builds plans by hand for a query’s tables (scan, scanOf, scanWithStats, join, output). Each op’s statistics are computed with MyDB_Stats from its stored inputs and its predicates in the order given. So a built plan agrees with itself, and only the defect a test adds is wrong.
+CerrCapture captures std::cerr during a checkPlan call and counts the lines that start with checkPlan:.
+StudentQUnitStage2.cc has:
+
+a small Fixture holding a query, its predicates in getAllPredicates() order, and a builder for its tables;
+plan builders for M1, M4 and E3, which tests 4–15 use as their base;
+tests 2–15 after the existing test 1, each written to the spec you approved.
+Two things to keep in mind:
+
+Breaking-change coverage: change 1 (skipping the claimed-cost comparison) should be caught by tests 1, 4, 6 and 15. Change 2 (comparing predicates as a set) should be caught by test 10. In test 10’s M4 case, the second copy of the equijoin is not flagged by the order check, so only the predicate counts can catch it.
+Expected console noise: test 9’s M5 plan reads c2’s table for alias c1. On it, MyDB_Stats prints its own “Bad error!!” line to cout. That’s expected and doesn’t affect the result.
 
 ----------------------------------------------------------------------
 

@@ -10,6 +10,7 @@
 #include <cmath>
 #include <map>
 #include <memory>
+#include <sstream>
 #include <string>
 
 // Helpers shared by the A7 unit tests.
@@ -176,5 +177,102 @@ inline vector <string> predStrings (vector <ExprTreePtr> &preds) {
 		res.push_back (p->toString ());
 	return res;
 }
+
+// builds plans by hand, for testing checkPlan.  Constructed from a query's (table, alias) pairs;
+// every op's statistics are computed with MyDB_Stats from the op's (stored) inputs and its
+// predicates in the order given, so a plan built here is consistent with itself, and only the
+// defect a test puts in it is wrong.  Output schemas are built from attribute names, with the
+// types taken from the aliased tables (or, failing that, the base tables); a name found in
+// neither is left out
+struct PlanBuilder {
+
+	map <string, MyDB_TablePtr> &allTables;
+	map <string, MyDB_TablePtr> aliased;	// alias -> aliased copy of its base table
+
+	PlanBuilder (map <string, MyDB_TablePtr> &allTables, vector <pair <string, string>> tables) :
+		allTables (allTables) {
+		for (auto &t : tables)
+			aliased[t.second] = allTables[t.first]->alias (t.second);
+	}
+
+	MyDB_SchemaPtr schema (vector <string> atts) {
+		MyDB_SchemaPtr res = make_shared <MyDB_Schema> ();
+		for (auto &name : atts) {
+			bool found = false;
+			for (auto *tables : {&aliased, &allTables}) {
+				for (auto &t : *tables) {
+					for (auto &att : t.second->getSchema ()->getAtts ())
+						if (att.first == name) {
+							res->appendAtt (att);
+							found = true;
+							break;
+						}
+					if (found) break;
+				}
+				if (found) break;
+			}
+		}
+		return res;
+	}
+
+	MyDB_TablePtr output (string name, vector <string> atts) {
+		return make_shared <MyDB_Table> (name, name + ".bin", schema (atts));
+	}
+
+	// a scan of any input table, with the given statistics
+	LogicalOpPtr scanOf (MyDB_TablePtr input, string name, vector <string> atts, vector <ExprTreePtr> preds,
+		MyDB_StatsPtr stats) {
+		return make_shared <LogicalTableScan> (input, output (name, atts), stats, preds);
+	}
+
+	// a scan of any input table, with statistics computed from statsFrom and the predicates
+	LogicalOpPtr scanOf (MyDB_TablePtr input, MyDB_TablePtr statsFrom, string name, vector <string> atts,
+		vector <ExprTreePtr> preds) {
+		vector <ExprTreePtr> copy = preds;
+		return scanOf (input, name, atts, preds, make_shared <MyDB_Stats> (statsFrom)->costSelection (copy));
+	}
+
+	// a correct scan of the given alias
+	LogicalOpPtr scan (string alias, vector <string> atts, vector <ExprTreePtr> preds) {
+		return scanOf (aliased[alias], aliased[alias], scanName (alias), atts, preds);
+	}
+
+	// a scan of the given alias, with the given statistics
+	LogicalOpPtr scanWithStats (string alias, vector <string> atts, vector <ExprTreePtr> preds, MyDB_StatsPtr stats) {
+		return scanOf (aliased[alias], scanName (alias), atts, preds, stats);
+	}
+
+	// a join, with statistics computed from its children's stored statistics and the predicates
+	LogicalOpPtr join (LogicalOpPtr left, LogicalOpPtr right, vector <string> atts, vector <ExprTreePtr> preds,
+		string name = "join") {
+		vector <ExprTreePtr> copy = preds;
+		MyDB_StatsPtr stats = left->getStats ()->costJoin (copy, right->getStats ());
+		return make_shared <LogicalJoin> (left, right, output (name, atts), preds, stats);
+	}
+
+	static string scanName (string alias) {
+		return "scan_" + to_string (alias.size ()) + "_" + alias;
+	}
+};
+
+// captures everything written to cerr while it exists (keep its scope to the checkPlan call,
+// since QUnit reports to cerr too)
+struct CerrCapture {
+	ostringstream buf;
+	streambuf *old;
+	CerrCapture () {old = cerr.rdbuf (buf.rdbuf ());}
+	~CerrCapture () {cerr.rdbuf (old);}
+
+	// the number of lines that start with the given prefix
+	int lines (string prefix = "checkPlan:") {
+		istringstream in (buf.str ());
+		string line;
+		int n = 0;
+		while (getline (in, line))
+			if (line.compare (0, prefix.size (), prefix) == 0)
+				n++;
+		return n;
+	}
+};
 
 #endif
