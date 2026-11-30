@@ -587,6 +587,5 @@ Helper: I added samePlan(a, b, why) to TestHelpers.h. It compares two plans recu
 Tests 3 and 4 run every example without memoization, including E7 and J7 with seven tables each. That takes about 1.15 million recursive calls per query, so those two tests may be slow. Stage 1 test 10 already ran E7 and J7 the same way.
 
 The next steps from your spec are to build, run all the test suites, and do the two breaking-change rounds.
-<your interactions with the AI for Stage 3 go here, as they happen>
 
 ----------------------------------------------------------------------
