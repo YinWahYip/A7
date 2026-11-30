@@ -63,6 +63,8 @@ int main (int argc, char *argv[]) {
 			QUNIT_IS_TRUE (closeEnough (o.cost, query ("E2").cost, 1e-6));
 			QUNIT_IS_TRUE (o.plan->isTableScan ());
 			QUNIT_IS_TRUE (closeEnough (o.plan->getStats ()->getTupleCount (), o.cost, 1e-6));
+			QUNIT_IS_TRUE (attNames (o.plan->getOutputTable ()) == vector <string> ({
+				"l_l_quantity", "l_l_extendedprice", "l_l_discount", "l_l_tax", "l_l_returnflag"}));
 		}
 	}
 	FALLTHROUGH_INTENDED;
@@ -494,6 +496,161 @@ int main (int argc, char *argv[]) {
 				QUNIT_IS_EQUAL ((int) n->getPredicates ().size (), 1);
 				QUNIT_IS_TRUE (r->getPredicates ().empty ());
 				QUNIT_IS_TRUE (o.plan->toJoin ()->getPredicates ().empty ());
+			}
+		}
+	}
+	FALLTHROUGH_INTENDED;
+	if (runOne) break;
+
+	case 21:
+	{
+		// r.r_name and r_r.name both format as r_r_name, even though the query selects only r.r_regionkey.
+		cout << "TEST 21...collision in unselected attributes..." << endl;
+		auto tables = allTables;
+		auto schema = make_shared <MyDB_Schema> ();
+		schema->appendAtt ({"name", make_shared <MyDB_StringAttType> ()});
+		auto labels = make_shared <MyDB_Table> ("labels", "labels.bin", schema);
+		vector <size_t> distinct {2};
+		labels->setTupleCount (2);
+		labels->setDistinctValues (distinct);
+		tables.emplace ("labels", labels);
+
+		string diagnostic;
+		auto collision = [&] {
+			CerrCapture capture;
+			Optimized o (tables, "select r.r_regionkey from region as r, labels as r_r", false);
+			diagnostic = capture.buf.str ();
+			return o;
+		} ();
+		QUNIT_IS_TRUE (collision.error.empty ());
+		QUNIT_IS_TRUE (collision.plan == nullptr);
+		QUNIT_IS_EQUAL (collision.cost, -1);
+		QUNIT_IS_EQUAL (collision.calls, 0L);
+		QUNIT_IS_TRUE (diagnostic.find ("r_r_name") != string::npos);
+
+		// A different alias makes the same query a cross product of 5 and 2 rows.
+		Optimized valid (tables, "select r.r_regionkey from region as r, labels as rr", false);
+		QUNIT_IS_TRUE (valid.ok ());
+		QUNIT_IS_EQUAL (valid.cost, 5 + 2 + 5 * 2);
+	}
+	FALLTHROUGH_INTENDED;
+	if (runOne) break;
+
+	case 22:
+	{
+		// Rename M9's aliases so the two child joins would both be p_q_s if joined with underscores alone.
+		cout << "TEST 22...output names for underscore aliases..." << endl;
+		Optimized o (allTables,
+			"select p.p_name, s.n_name from (part as p join partsupp as q_s"
+			" on p.p_partkey = q_s.ps_partkey and p.p_size = 15)"
+			" join (supplier as p_q join nation as s on p_q.s_nationkey = s.n_nationkey"
+			" and s.n_name = \"FRANCE\") on q_s.ps_suppkey = p_q.s_suppkey", false);
+		QUNIT_IS_TRUE (o.ok ());
+		if (o.ok ()) {
+			QUNIT_IS_TRUE (closeEnough (o.cost, query ("M9").cost, 1e-6));
+			vector <LogicalOpPtr> ops;
+			collectOps (o.plan, ops);
+			set <string> names;
+			for (auto &op : ops) {
+				auto output = op->getOutputTable ();
+				names.insert (output->getName ());
+				QUNIT_IS_EQUAL (output->getStorageLoc (), output->getName () + ".bin");
+			}
+			QUNIT_IS_EQUAL (names.size (), ops.size ());
+			QUNIT_IS_TRUE (names == set <string> ({"scan_1_p", "scan_3_q_s", "scan_3_p_q", "scan_1_s",
+				"join_1_p_3_q_s", "join_3_p_q_1_s", "join_1_p_3_p_q_3_q_s_1_s"}));
+		}
+	}
+	FALLTHROUGH_INTENDED;
+	if (runOne) break;
+
+	case 23:
+	{
+		// M6's region scan starts with 5 rows and 5 distinct values per column. Costing applies
+		// the last predicate first. Range then equality gives (5/3)/(5/3) = 1. In reverse it
+		// gives (5/5)/3 = 1/3. The distinct count for r_name is capped at the resulting row count.
+		cout << "TEST 23...scan predicate order and distinct counts..." << endl;
+		string base = query ("M6").sql + " where ";
+		string eq = "(r.r_regionkey = 2)", range = "(r.r_name < \"M\")";
+		Optimized rangeFirst (allTables, base + eq + " and " + range, false);
+		Optimized equalityFirst (allTables, base + range + " and " + eq, false);
+		QUNIT_IS_TRUE (rangeFirst.ok () && rangeFirst.plan->isTableScan ());
+		QUNIT_IS_TRUE (equalityFirst.ok () && equalityFirst.plan->isTableScan ());
+		QUNIT_IS_TRUE (closeEnough (rangeFirst.cost, 1));
+		QUNIT_IS_TRUE (closeEnough (equalityFirst.cost, 1.0 / 3));
+		for (Optimized *o : {&rangeFirst, &equalityFirst}) {
+			if (o->ok () && o->plan->isTableScan ()) {
+				auto predicates = o->stmt->getQuery ().getAllPredicates ();
+				QUNIT_IS_TRUE (predStrings (o->plan->toTableScan ()->getPredicates ()) == predStrings (predicates));
+				QUNIT_IS_TRUE (closeEnough (o->plan->getStats ()->getAttVals ("r_r_name"), o->cost));
+			}
+		}
+	}
+	FALLTHROUGH_INTENDED;
+	if (runOne) break;
+
+	case 24:
+	{
+		// Use M4's inputs with two join equalities. Starting with the nation key gives
+		// 10000*25/25 rows, then divides by 5. Starting with the supplier key gives
+		// 10000*25/10000 rows, then divides by 25. Both plans pay for the same two scans.
+		cout << "TEST 24...ON and WHERE order in join costing..." << endl;
+		string base = "select s.s_name from supplier as s join nation as n on ";
+		string nationKey = "(s.s_nationkey = n.n_nationkey)", supplierKey = "(n.n_regionkey = s.s_suppkey)";
+		Optimized nationFirst (allTables, base + nationKey + " where " + supplierKey, false);
+		Optimized supplierFirst (allTables, base + supplierKey + " where " + nationKey, false);
+		QUNIT_IS_TRUE (nationFirst.ok () && nationFirst.plan->isJoin ());
+		QUNIT_IS_TRUE (supplierFirst.ok () && supplierFirst.plan->isJoin ());
+		QUNIT_IS_EQUAL (nationFirst.cost, 10000 + 25 + 2000);
+		QUNIT_IS_EQUAL (supplierFirst.cost, 10000 + 25 + 1);
+		for (Optimized *o : {&nationFirst, &supplierFirst}) {
+			if (o->ok () && o->plan->isJoin ()) {
+				auto predicates = o->stmt->getQuery ().getAllPredicates ();
+				QUNIT_IS_TRUE (predStrings (o->plan->toJoin ()->getPredicates ()) == predStrings (predicates));
+				QUNIT_IS_EQUAL (o->plan->getStats ()->getAttVals ("s_s_name"), o->cost - 10000 - 25);
+			}
+		}
+	}
+	FALLTHROUGH_INTENDED;
+	if (runOne) break;
+
+	case 25:
+	{
+		// Give M5's self-join shape two identical 5-row scans of region with no scan predicates.
+		// Both splits cost 5 + 5 + 5. Sorted alias enumeration tries r1 on the left first.
+		cout << "TEST 25...equal-cost join splits..." << endl;
+		Optimized o (allTables, "select r2.r_name, r1.r_name from region as r2, region as r1"
+			" where (r2.r_regionkey = r1.r_regionkey)", false);
+		QUNIT_IS_TRUE (o.ok () && o.plan->isJoin ());
+		QUNIT_IS_EQUAL (o.cost, 5 + 5 + 5);
+		QUNIT_IS_EQUAL (o.calls, 5L);
+		auto scans = allScans (o.plan);
+		QUNIT_IS_EQUAL (scans.size (), 2);
+		if (scans.size () == 2) {
+			QUNIT_IS_EQUAL (scanAlias (scans[0], allTables), "r1");
+			QUNIT_IS_EQUAL (scanAlias (scans[1], allTables), "r2");
+			QUNIT_IS_EQUAL (scans[0]->getStats ()->getTupleCount (), 5);
+			QUNIT_IS_EQUAL (scans[1]->getStats ()->getTupleCount (), 5);
+		}
+	}
+	FALLTHROUGH_INTENDED;
+	if (runOne) break;
+
+	case 26:
+	{
+		// M2's filter still runs when the root only needs n_name for grouping and no region columns.
+		cout << "TEST 26...grouping-only and empty scan projections..." << endl;
+		Optimized o (allTables, "select sum (1) from nation as n, region as r"
+			" where r.r_name = \"AMERICA\" group by n.n_name", false);
+		QUNIT_IS_TRUE (o.ok ());
+		if (o.ok ()) {
+			QUNIT_IS_TRUE (closeEnough (o.cost, query ("M2").cost, 1e-6));
+			QUNIT_IS_TRUE (attNames (o.plan->getOutputTable ()) == vector <string> ({"n_n_name"}));
+			LogicalTableScan *r = findScan (o.plan, "r", allTables);
+			QUNIT_IS_TRUE (r != nullptr);
+			if (r != nullptr) {
+				QUNIT_IS_TRUE (attNames (r->getOutputTable ()).empty ());
+				QUNIT_IS_EQUAL (r->getStats ()->getTupleCount (), 1);
 			}
 		}
 	}

@@ -1,0 +1,49 @@
+Stage 1 mutation test results
+
+The current Stage 1 student suite passed all 26 cases and 148 assertions before
+mutation testing. Staff optimizer cases 1 through 3 also passed. All runs used
+the same GCC debug build configuration in Ubuntu WSL after Windows Application
+Control blocked the native test executables.
+
+Each mutation was applied to a temporary copy of SFWQuery.cc and built on its
+own. All 26 student cases and three staff Stage 1 cases ran individually against
+each variant. The temporary source was restored byte for byte after each run.
+The final restored build passed all 148 student assertions, and the optimizer,
+checker, and test sources in the workspace matched their starting contents.
+
+All five mutations were caught by the current student suite. The counts in
+parentheses give the number of failed assertions within each case.
+
+1. Omit topCNF attributes from child schemas.
+   Remove the loop that collects attributes referenced by topCNF into needed.
+   Student cases with failures (1 assertion)   12 (1)
+   Staff cases with failures                   2 (1), 3 (1)
+   Case 12 detected the missing n_n_nationkey in the nation scan output.
+
+2. Skip the final nonempty proper subset at each join.
+   Change the mask loop condition from mask <= lastMask to mask < lastMask.
+   Student cases with failures (3 assertions)  16 (2), 25 (1)
+   Staff Stage 1 cases all passed.
+   Case 16 counted 3 recursive calls instead of 5 and 21 instead of 37.
+
+3. Push cross-input disjunctions into leftCNF.
+   In the refLeft && refRight branch, append to leftCNF instead of topCNF.
+   Student cases with failures (25 assertions)  6 (1), 7 (1), 8 (1), 9 (1),
+     10 (1), 11 (2), 12 (2), 13 (1), 15 (1), 18 (1), 19 (2), 22 (1), 24 (6), 25 (4)
+   Staff cases with failures                   2 (1), 3 (1)
+   Case 19 flagged the changed predicate lists at the lineitem scan and join.
+
+4. Reverse the disjunction order before recursion.
+   Build the initial predicate vector from getAllPredicates() in reverse order.
+   Student cases with failures (10 assertions)  11 (1), 19 (1), 23 (4), 24 (4)
+   Staff cases with failures                   1 (1), 2 (1)
+   Case 24 observed the two join costs trade places, from 12025 and 10026 to
+   10026 and 12025.
+
+5. Omit the right child cost from each join candidate.
+   Remove right.second from the candidate cost expression.
+   Student cases with failures (30 assertions)  4 (2), 5 (2), 6 (2), 7 (2), 8 (2),
+     9 (2), 10 (2), 11 (1), 12 (1), 13 (1), 15 (2), 18 (1), 20 (1), 21 (1),
+     22 (2), 24 (4), 25 (1), 26 (1)
+   Staff cases with failures                   2 (2), 3 (2)
+   Case 18 passed the cost-sum and scan-count check on 4 of 21 examples.

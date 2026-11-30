@@ -2,6 +2,7 @@
 #define SFW_QUERY_CC
 
 #include "ParserTypes.h"
+#include <iostream>
 #include <map>
 #include <set>
 
@@ -84,6 +85,16 @@ pair <LogicalOpPtr, double> SFWQuery :: optimizeQueryPlan (map <string, MyDB_Tab
 	map <string, MyDB_TablePtr> aliasedTables;
 	for (auto &t : tablesToProcess)
 		aliasedTables[t.second] = allTables[t.first]->alias (t.second);
+
+	set <string> formattedAtts;
+	for (const auto &t : aliasedTables) {
+		for (const auto &att : t.second->getSchema ()->getAtts ()) {
+			if (!formattedAtts.insert (att.first).second) {
+				cerr << "optimizeQueryPlan: attribute name collision: " << att.first << "\n";
+				return {nullptr, -1};
+			}
+		}
+	}
 
 	// A: the attributes referenced by the SELECT and GROUP BY clauses
 	set <string> needed;
