@@ -4,7 +4,7 @@ Half a page, written after Stage 3.
 
 ## Which role in the pseudocode was hardest to map onto MyDB (T, C, A, getStats, allSubsets, "refers only to the left", ...), and what in the code base settled it?
 
-The most difficult to wrap my head around was A, and keeping in mind how its attrivutes were used by the JOIN statements. The ExprTree was particularly helpful with my understanding in that regard. 
+The most difficult to wrap my head around was A, and keeping in mind how its attributes were used by the JOIN statements. The ExprTree was particularly helpful with my understanding in that regard. 
 
 ## Which of your breaking changes did none of your existing tests catch, and what did that tell you about your tests?
 
@@ -20,4 +20,5 @@ The set of table aliases determine the predicate and attributes, with constant p
 
 ## What did the AI get wrong, and how did you find out?
 
+On ocassion, the AI would try to build actually build and compile the code. Although it did actually do that, explicit instructions needed to tell the AI that it will be all done on clear, not locally on our machines.
 [check stage 2 and stage 3 logs]
